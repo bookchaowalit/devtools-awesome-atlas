@@ -17,6 +17,14 @@
 		respond "ok" 200
 	}
 
+	# Uptime probe for the private API (platform-uptime-worker target `awesome-api`): the API has no
+	# public domain, and /health above answers without it.
+	handle /health/api {
+		header Cache-Control "no-store"
+		rewrite * /health
+		reverse_proxy {$AWESOME_API_ORIGIN}
+	}
+
 	@api path /api /api/*
 	handle @api {
 		reverse_proxy {$AWESOME_API_ORIGIN}
