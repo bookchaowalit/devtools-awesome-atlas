@@ -1,0 +1,12 @@
+{
+  "floor": "1.0.0",
+  "public": true,
+  "target": {
+    "serve": ["npx", "vite", "preview", "--host", "127.0.0.1", "--port", "4685", "--strictPort"],
+    "url": "http://127.0.0.1:4685/",
+    "timeoutSeconds": 120
+  },
+  "routes": ["/"],
+  "widths": [320, 375, 390, 768, 1440],
+  "waivers": []
+}
