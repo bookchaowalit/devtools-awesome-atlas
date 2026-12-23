@@ -143,7 +143,7 @@ class Coordinator:
             key = f"capture:{source_id}"
             digest = capture_digest(raw, public_source, records, names)
             if self.store.metadata(key) == digest:
-                self.store.unchanged(source_id)
+                self.store.refresh(public_source, records, role, names)
                 return True
             manifest = self.lake.commit(
                 source=public_source,
@@ -152,8 +152,7 @@ class Coordinator:
                 role=role,
                 category_names=names,
             )
-            self.store.replace_capture(self.lake, manifest)
-            self.store.metadata(key, digest, write=True)
+            self.store.replace_capture(self.lake, manifest, (key, digest))
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)
@@ -180,8 +179,7 @@ class Coordinator:
                 role="daily",
                 snapshot_date=requested_date,
             )
-            self.store.replace_capture(self.lake, manifest)
-            self.store.metadata(key, digest, write=True)
+            self.store.replace_capture(self.lake, manifest, (key, digest))
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)

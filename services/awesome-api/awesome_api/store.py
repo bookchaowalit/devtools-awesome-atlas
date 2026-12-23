@@ -110,13 +110,16 @@ class Store:
             "SELECT 1 FROM applied_captures WHERE event_id=?", (event_id,)
         ).fetchone():
             return
+        if manifest["role"] == "daily":
+            self._apply_daily(db, manifest, records)
+        else:
+            self._project(db, manifest, records)
+        db.execute("INSERT INTO applied_captures VALUES (?)", (event_id,))
+
+    def _project(self, db, manifest, records):
         source = manifest["source"]
         source_id = source["id"]
         captured_at = manifest["captured_at"]
-        if manifest["role"] == "daily":
-            self._apply_daily(db, manifest, records)
-            db.execute("INSERT INTO applied_captures VALUES (?)", (event_id,))
-            return
         self._source(db, source)
         if manifest["role"] == "root":
             if not records:
@@ -206,7 +209,6 @@ class Store:
             """UPDATE sources SET last_synced_at=?,last_attempt_at=?,error=NULL WHERE id=?""",
             (captured_at, captured_at, source_id),
         )
-        db.execute("INSERT INTO applied_captures VALUES (?)", (event_id,))
 
     @staticmethod
     def _daily_source(db, source):
@@ -256,12 +258,16 @@ class Store:
         ).fetchone()
         return row[0] if row else category.replace("-", " ").title()
 
-    def replace_capture(self, lake: Lake, manifest_path: Path):
+    def replace_capture(
+        self, lake: Lake, manifest_path: Path, digest: tuple[str, str] | None = None
+    ):
         # Validate both raw + Bronze checksums before opening a write transaction.
         manifest, records = lake.read(manifest_path)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             self._apply(db, manifest, records)
+            if digest:  # same transaction: a digest always describes what is projected
+                self._metadata(db, *digest)
 
     def rebuild(self, lake: Lake) -> int:
         captures = (
@@ -309,14 +315,17 @@ class Store:
                 (utc_now(), source_id),
             )
 
-    def unchanged(self, source_id: str):
-        """A successful fetch whose content the lake already holds."""
-        now = utc_now()
+    def refresh(self, source: dict, records: list, role: str, names: dict):
+        """Project content the lake already holds again: another source may have changed shared rows since."""
+        manifest = {
+            "source": source,
+            "role": role,
+            "category_names": names,
+            "captured_at": utc_now(),
+        }
         with self.connection() as db:
-            db.execute(
-                "UPDATE sources SET last_synced_at=?,last_attempt_at=?,error=NULL WHERE id=?",
-                (now, now, source_id),
-            )
+            db.execute("BEGIN IMMEDIATE")
+            self._project(db, manifest, records)
 
     def daily_unchanged(self):
         with self.connection() as db:
@@ -331,13 +340,17 @@ class Store:
                 "UPDATE sources SET error=? WHERE id=?", (error[:300], source_id)
             )
 
+    @staticmethod
+    def _metadata(db, key: str, value):
+        db.execute(
+            "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, json.dumps(value)),
+        )
+
     def metadata(self, key: str, value=None, *, write=False):
         with self.connection() as db:
             if write:
-                db.execute(
-                    "INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (key, json.dumps(value)),
-                )
+                self._metadata(db, key, value)
                 return value
             row = db.execute(
                 "SELECT value FROM metadata WHERE key=?", (key,)

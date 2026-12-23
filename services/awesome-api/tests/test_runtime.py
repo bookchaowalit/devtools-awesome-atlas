@@ -71,11 +71,16 @@ def test_unchanged_sources_add_no_files_and_changes_still_do(runtime):
         return sorted(path for path in lake.root.rglob("*") if path.is_file())
 
     worker.sync()
-    first, before = files(), store.projects(kind="all")
+
+    def rows():
+        items = store.projects(kind="all", sort="name")["items"]
+        return [{**item, "updated_at": None} for item in items]
+
+    first, before = files(), rows()
     synced = store.source_detail(tools)["last_synced_at"]
     store.failed(tools, "earlier error")
     assert worker.sync() is True
-    assert files() == first and store.projects(kind="all") == before
+    assert files() == first and rows() == before
     assert store.source_detail(tools)["last_synced_at"] > synced
     assert store.source_detail(tools)["error"] is None
 
@@ -93,6 +98,40 @@ def test_unchanged_sources_add_no_files_and_changes_still_do(runtime):
     worker.sync()
     worker.sync()
     assert len(list((lake.root / "manifests").glob("*.json"))) == 8
+
+
+def test_unchanged_source_restores_shared_details_another_list_dropped(runtime):
+    _, store, lake, worker, payloads = runtime
+    worker.sync()
+    payloads["org/awesome-tools"] = (
+        b"- [Renamed](https://github.com/a/alpha) - Tools text."
+    )
+    worker._capture("org/awesome-tools")
+    payloads["org/awesome-tools"] = b"- [Beta](https://github.com/b/beta) - Beta."
+    worker._capture("org/awesome-tools")
+    manifests = len(list((lake.root / "manifests").glob("*.json")))
+    assert worker._capture("org/awesome-databases") is True
+    alpha = store.projects(ids=["a/alpha"])["items"][0]
+    assert alpha["description"] == "Alpha in another category."
+    assert len(list((lake.root / "manifests").glob("*.json"))) == manifests
+
+
+def test_digest_and_projection_are_written_together(runtime, monkeypatch):
+    _, store, _, worker, payloads = runtime
+    tools = "org/awesome-tools"
+    worker.sync()
+    payloads[tools] = b"- [Changed](https://github.com/new/changed)"
+
+    def fail(*args):
+        raise OSError("metadata unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_metadata", fail)
+        assert worker._capture(tools) is False
+    # Neither the new content nor its digest was kept, so the old digest still matches what is served.
+    assert store.projects(source=tools)["total"] == 2
+    assert worker._capture(tools) is True
+    assert store.projects(source=tools)["items"][0]["id"] == "new/changed"
 
 
 def test_unchanged_daily_snapshot_adds_no_files(runtime):
@@ -183,6 +222,7 @@ def test_lake_failure_is_closed_before_sqlite(runtime, monkeypatch):
     _, store, lake, worker, payloads = runtime
     worker.sync()
     before = store.projects(kind="all")
+    payloads.update({source: raw + b"\n" for source, raw in payloads.items()})
     payloads["org/awesome-tools"] = b"- [Changed](https://github.com/new/changed)"
     monkeypatch.setattr(
         lake,
@@ -199,6 +239,7 @@ def test_manifest_write_failure_preserves_previous_projection(runtime, monkeypat
     _, store, lake, worker, payloads = runtime
     worker.sync()
     before = store.projects(kind="all")
+    payloads.update({source: raw + b"\n" for source, raw in payloads.items()})
     payloads["org/awesome-tools"] = b"- [Changed](https://github.com/new/changed)"
     original = lake._write
 
