@@ -35,6 +35,7 @@ source ใหม่ที่ยังไม่ดึงมี last_synced_at=nul
 payload/date/lake ที่ไม่ถูกต้องรักษา snapshot สำเร็จล่าสุดและแสดง error
 latest_date คือวันของ snapshot ที่มีจริง; provider rank คงเดิมและไม่เติม stars/language
 daily snapshots เก็บแยกจาก Awesome source graph
+แหล่งหรือ daily snapshot ที่เนื้อหาเหมือนครั้งล่าสุดไม่เขียนไฟล์ใหม่ลง lake แต่ยังอัปเดตเวลาที่ดึงสำเร็จ (แต่ละ capture ใช้ 5 inodes)
 
 worker ทำงานใน process ของ API; Railway production ปิด app sleeping และเริ่ม process ใหม่เมื่อเกิด failure
 ไม่มี scheduler ซ้ำภายนอก และการรันแบบ local ยังหยุดเมื่อปิดเครื่อง

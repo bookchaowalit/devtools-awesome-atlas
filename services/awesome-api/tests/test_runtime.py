@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -22,6 +24,10 @@ DATABASES = b"""# Databases
 - [Alpha DB](https://github.com/A/ALPHA#setup) - Alpha in another category.
 - [Gamma](https://github.com/c/gamma) - A database.
 """
+
+
+def daily_payload(day, *repos):
+    return json.dumps({"date": day, "language": None, "list": list(repos)}).encode()
 
 
 @pytest.fixture
@@ -55,6 +61,50 @@ def test_sync_archives_before_projection_and_deduplicates_memberships(runtime):
     assert alpha["stars"] is None and alpha["language"] is None
     assert store.projects(kind="list")["total"] == 2
     assert worker.status()["sources_synced"] == 2
+
+
+def test_unchanged_sources_add_no_files_and_changes_still_do(runtime):
+    _, store, lake, worker, payloads = runtime
+    tools = "org/awesome-tools"
+
+    def files():
+        return sorted(path for path in lake.root.rglob("*") if path.is_file())
+
+    worker.sync()
+    first, before = files(), store.projects(kind="all")
+    synced = store.source_detail(tools)["last_synced_at"]
+    store.failed(tools, "earlier error")
+    assert worker.sync() is True
+    assert files() == first and store.projects(kind="all") == before
+    assert store.source_detail(tools)["last_synced_at"] > synced
+    assert store.source_detail(tools)["error"] is None
+
+    # A -> B -> A: the way back is a change too, so a rebuild ends on the newest content.
+    for payload, manifests in ((TOOLS + b"\n- [New](https://github.com/n/new)", 4), (TOOLS, 5)):
+        payloads[tools] = payload
+        assert worker.sync() is True
+        assert len(list((lake.root / "manifests").glob("*.json"))) == manifests
+    assert store.rebuild(lake) == 5
+    assert store.projects(source=tools)["total"] == 2
+    # A rebuild forgets the digests: each source is captured once more, then no longer.
+    worker.sync()
+    worker.sync()
+    assert len(list((lake.root / "manifests").glob("*.json"))) == 8
+
+
+def test_unchanged_daily_snapshot_adds_no_files(runtime):
+    _, store, lake, worker, _ = runtime
+    day = worker.today().isoformat()
+    raw = {"value": daily_payload(day, "a/alpha")}
+    worker.daily_fetch = lambda source, requested: raw["value"]
+    assert worker._capture_daily(day) is True
+    synced = store.daily_sources()[0]["last_synced_at"]
+    assert worker._capture_daily(day) is True
+    assert len(list((lake.root / "manifests").glob("*.json"))) == 1
+    assert store.daily_sources()[0]["last_synced_at"] > synced
+    raw["value"] = daily_payload(day, "b/beta", "a/alpha")
+    assert worker._capture_daily(day) is True
+    assert len(list((lake.root / "manifests").glob("*.json"))) == 2
 
 
 def test_api_filter_pagination_sort_ids_and_read_only(runtime):
@@ -127,9 +177,10 @@ def test_search_wildcards_are_literal(runtime):
 
 
 def test_lake_failure_is_closed_before_sqlite(runtime, monkeypatch):
-    _, store, lake, worker, _ = runtime
+    _, store, lake, worker, payloads = runtime
     worker.sync()
     before = store.projects(kind="all")
+    payloads["org/awesome-tools"] = b"- [Changed](https://github.com/new/changed)"
     monkeypatch.setattr(
         lake,
         "commit",

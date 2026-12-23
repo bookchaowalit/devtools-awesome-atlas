@@ -1,6 +1,7 @@
 """Bounded public README fetches and a fair, non-overlapping in-process scheduler."""
 
 import asyncio
+import json
 import threading
 from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
@@ -10,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from ._sentry import capture
 from .config import Config
 from .daily import DAILY_SOURCE, parse_daily, validate_date
-from .lake import Lake, utc_now
+from .lake import Lake, checksum, utc_now
 from .parser import ROOT_ID, canonical_repository, parse_catalog, parse_projects
 from .store import Store
 
@@ -88,6 +89,12 @@ def fetch_daily(source_id: str, requested_date: str, config: Config) -> bytes | 
         raise
 
 
+def capture_digest(raw: bytes, source: dict, records: list, names=None) -> str:
+    """Identity of a capture. An equal one adds nothing to the lake, but would use five inodes."""
+    parsed = json.dumps([source, records, names or {}], sort_keys=True)
+    return checksum(checksum(raw).encode() + parsed.encode())
+
+
 class Coordinator:
     def __init__(
         self, config: Config, store: Store, lake: Lake, fetch=None, daily_fetch=None
@@ -133,6 +140,11 @@ class Coordinator:
                 key: source[key]
                 for key in ("id", "name", "owner", "url", "category", "categories")
             }
+            key = f"capture:{source_id}"
+            digest = capture_digest(raw, public_source, records, names)
+            if self.store.metadata(key) == digest:
+                self.store.unchanged(source_id)
+                return True
             manifest = self.lake.commit(
                 source=public_source,
                 raw=raw,
@@ -141,6 +153,7 @@ class Coordinator:
                 category_names=names,
             )
             self.store.replace_capture(self.lake, manifest)
+            self.store.metadata(key, digest, write=True)
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)
@@ -155,6 +168,11 @@ class Coordinator:
             if not raw or len(raw) > self.config.max_readme_bytes:
                 raise ValueError("daily payload ว่างหรือเกินขนาดที่อนุญาต")
             records = parse_daily(raw, requested_date)
+            key = f"capture:daily:{requested_date}"
+            digest = capture_digest(raw, DAILY_SOURCE, records)
+            if self.store.metadata(key) == digest:
+                self.store.daily_unchanged()
+                return True
             manifest = self.lake.commit(
                 source=DAILY_SOURCE,
                 raw=raw,
@@ -163,6 +181,7 @@ class Coordinator:
                 snapshot_date=requested_date,
             )
             self.store.replace_capture(self.lake, manifest)
+            self.store.metadata(key, digest, write=True)
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)

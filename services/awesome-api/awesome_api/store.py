@@ -309,6 +309,22 @@ class Store:
                 (utc_now(), source_id),
             )
 
+    def unchanged(self, source_id: str):
+        """A successful fetch whose content the lake already holds."""
+        now = utc_now()
+        with self.connection() as db:
+            db.execute(
+                "UPDATE sources SET last_synced_at=?,last_attempt_at=?,error=NULL WHERE id=?",
+                (now, now, source_id),
+            )
+
+    def daily_unchanged(self):
+        with self.connection() as db:
+            db.execute(
+                "UPDATE daily_sources SET last_synced_at=? WHERE id=?",
+                (utc_now(), DAILY_SOURCE["id"]),
+            )
+
     def failed(self, source_id: str, error: str):
         with self.connection() as db:
             db.execute(
