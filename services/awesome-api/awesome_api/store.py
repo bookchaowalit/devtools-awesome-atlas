@@ -267,7 +267,7 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             self._apply(db, manifest, records)
             if digest:  # same transaction: a digest always describes what is projected
-                self._metadata(db, *digest)
+                self._remember(db, *digest, manifest)
 
     def rebuild(self, lake: Lake) -> int:
         captures = (
@@ -315,24 +315,59 @@ class Store:
                 (utc_now(), source_id),
             )
 
-    def refresh(self, source: dict, records: list, role: str, names: dict):
-        """Project content the lake already holds again: another source may have changed shared rows since."""
-        manifest = {
-            "source": source,
-            "role": role,
-            "category_names": names,
-            "captured_at": utc_now(),
+    @staticmethod
+    def _projected(db, manifest):
+        """What SQLite serves for this capture's source: changes whenever any version projects one."""
+        source_id = manifest["source"]["id"]
+        if manifest["role"] == "daily":
+            row = db.execute(
+                "SELECT event_id FROM daily_snapshots WHERE source_id=? AND date=?",
+                (source_id, manifest["snapshot_date"]),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "SELECT last_synced_at FROM sources WHERE id=?", (source_id,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def _remember(self, db, key, digest, manifest):
+        last = {
+            "digest": digest,
+            "event_id": manifest["event_id"],
+            "projected": self._projected(db, manifest),
         }
+        self._metadata(db, key, last)
+
+    def refresh(self, key: str, manifest: dict, records: list) -> bool:
+        """Project the last capture again: another source may have changed shared rows since.
+
+        False when SQLite no longer serves that capture."""
+        now = utc_now()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            self._project(db, manifest, records)
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key=?", (key,)
+            ).fetchone()
+            last = json.loads(row[0]) if row else None
+            if (
+                not last
+                or last["event_id"] != manifest["event_id"]
+                or last["projected"] != self._projected(db, manifest)
+            ):
+                return False
+            if manifest["role"] == "daily":
+                db.execute(
+                    "UPDATE daily_sources SET last_synced_at=? WHERE id=?",
+                    (now, manifest["source"]["id"]),
+                )
+            else:
+                self._project(db, {**manifest, "captured_at": now}, records)
+                self._remember(db, key, last["digest"], manifest)
+        return True
 
-    def daily_unchanged(self):
+    def forget_capture(self, key: str):
         with self.connection() as db:
-            db.execute(
-                "UPDATE daily_sources SET last_synced_at=? WHERE id=?",
-                (utc_now(), DAILY_SOURCE["id"]),
-            )
+            db.execute("DELETE FROM metadata WHERE key=?", (key,))
 
     def failed(self, source_id: str, error: str):
         with self.connection() as db:

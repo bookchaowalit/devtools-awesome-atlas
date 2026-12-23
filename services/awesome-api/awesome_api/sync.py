@@ -111,6 +111,28 @@ class Coordinator:
         self._reported = False  # one Sentry event per sync round, not one per source
         self.next_sync_at = utc_now() if config.sync_enabled else None
 
+    def _archive(self, key: str, digest: str, **capture):
+        """Commit a capture to the lake and project it, or reuse the last one when nothing changed."""
+        if self._reuse(key, digest):
+            return
+        # Forgotten until the new capture is both committed and projected, so a failure in between
+        # can never make older content look like the newest capture.
+        self.store.forget_capture(key)
+        manifest = self.lake.commit(**capture)
+        self.store.replace_capture(self.lake, manifest, (key, digest))
+
+    def _reuse(self, key: str, digest: str) -> bool:
+        last = self.store.metadata(key)
+        if not last or last["digest"] != digest:
+            return False
+        try:
+            manifest, records = self.lake.read(
+                self.lake.root / "manifests" / f"{last['event_id']}.json"
+            )
+        except (OSError, ValueError):
+            return False  # Lost or damaged in the lake: archive it again.
+        return self.store.refresh(key, manifest, records)
+
     def _capture(self, source_id: str):
         self.store.attempted(source_id)
         try:
@@ -142,17 +164,15 @@ class Coordinator:
             }
             key = f"capture:{source_id}"
             digest = capture_digest(raw, public_source, records, names)
-            if self.store.metadata(key) == digest:
-                self.store.refresh(public_source, records, role, names)
-                return True
-            manifest = self.lake.commit(
+            self._archive(
+                key,
+                digest,
                 source=public_source,
                 raw=raw,
                 records=records,
                 role=role,
                 category_names=names,
             )
-            self.store.replace_capture(self.lake, manifest, (key, digest))
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)
@@ -169,17 +189,15 @@ class Coordinator:
             records = parse_daily(raw, requested_date)
             key = f"capture:daily:{requested_date}"
             digest = capture_digest(raw, DAILY_SOURCE, records)
-            if self.store.metadata(key) == digest:
-                self.store.daily_unchanged()
-                return True
-            manifest = self.lake.commit(
+            self._archive(
+                key,
+                digest,
                 source=DAILY_SOURCE,
                 raw=raw,
                 records=records,
                 role="daily",
                 snapshot_date=requested_date,
             )
-            self.store.replace_capture(self.lake, manifest, (key, digest))
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)

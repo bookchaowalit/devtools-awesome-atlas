@@ -117,7 +117,7 @@ def test_unchanged_source_restores_shared_details_another_list_dropped(runtime):
 
 
 def test_digest_and_projection_are_written_together(runtime, monkeypatch):
-    _, store, _, worker, payloads = runtime
+    _, store, lake, worker, payloads = runtime
     tools = "org/awesome-tools"
     worker.sync()
     payloads[tools] = b"- [Changed](https://github.com/new/changed)"
@@ -128,10 +128,57 @@ def test_digest_and_projection_are_written_together(runtime, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(store, "_metadata", fail)
         assert worker._capture(tools) is False
-    # Neither the new content nor its digest was kept, so the old digest still matches what is served.
     assert store.projects(source=tools)["total"] == 2
+    # The failed capture is the newest in the lake, so the old content must be archived after it.
+    changed, payloads[tools] = payloads[tools], TOOLS
+    assert worker._capture(tools) is True
+    store.rebuild(lake)
+    assert store.projects(source=tools)["total"] == 2
+    payloads[tools] = changed
     assert worker._capture(tools) is True
     assert store.projects(source=tools)["items"][0]["id"] == "new/changed"
+
+
+def test_unchanged_source_is_archived_again_when_its_capture_is_lost(runtime):
+    _, store, lake, worker, _ = runtime
+    tools = "org/awesome-tools"
+    worker.sync()
+    event_id = store.metadata(f"capture:{tools}")["event_id"]
+    (lake.root / "manifests" / f"{event_id}.json").unlink()
+    assert worker._capture(tools) is True
+    assert store.metadata(f"capture:{tools}")["event_id"] != event_id
+    store.rebuild(lake)
+    assert store.projects(source=tools)["total"] == 2
+
+
+def test_content_projected_by_an_older_version_is_not_mistaken_for_the_last_capture(
+    runtime,
+):
+    _, store, lake, worker, payloads = runtime
+    tools, day = "org/awesome-tools", worker.today().isoformat()
+    first, second = daily_payload(day, "a/alpha"), daily_payload(day, "b/beta")
+    worker.daily_fetch = lambda source, requested: first
+    worker.sync()
+    worker._capture_daily(day)
+
+    # An older version (after a rollback) stores newer content and knows nothing of digests.
+    remembered = {
+        key: store.metadata(key) for key in (f"capture:{tools}", f"capture:daily:{day}")
+    }
+    payloads[tools] = b"- [Other](https://github.com/o/other)"
+    worker.daily_fetch = lambda source, requested: second
+    worker._capture(tools)
+    worker._capture_daily(day)
+    for key, value in remembered.items():
+        store.metadata(key, value, write=True)
+
+    payloads[tools] = TOOLS
+    worker.daily_fetch = lambda source, requested: first
+    assert worker._capture(tools) is True and worker._capture_daily(day) is True
+    for _ in range(2):
+        assert store.projects(source=tools)["total"] == 2
+        assert store.daily(date=day)["items"][0]["project"]["id"] == "a/alpha"
+        store.rebuild(lake)
 
 
 def test_unchanged_daily_snapshot_adds_no_files(runtime):
