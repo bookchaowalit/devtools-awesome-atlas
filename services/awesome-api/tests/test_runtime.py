@@ -80,7 +80,10 @@ def test_unchanged_sources_add_no_files_and_changes_still_do(runtime):
     assert store.source_detail(tools)["error"] is None
 
     # A -> B -> A: the way back is a change too, so a rebuild ends on the newest content.
-    for payload, manifests in ((TOOLS + b"\n- [New](https://github.com/n/new)", 4), (TOOLS, 5)):
+    for payload, manifests in (
+        (TOOLS + b"\n- [New](https://github.com/n/new)", 4),
+        (TOOLS, 5),
+    ):
         payloads[tools] = payload
         assert worker.sync() is True
         assert len(list((lake.root / "manifests").glob("*.json"))) == manifests
