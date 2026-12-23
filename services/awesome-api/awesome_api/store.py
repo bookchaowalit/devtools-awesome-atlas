@@ -290,8 +290,17 @@ class Store:
                 db.execute(f"DELETE FROM {table}")
             self._source(db, ROOT_SOURCE)
             self._daily_source(db, DAILY_SOURCE)
+            latest = {}
             for manifest, records in captures:
                 self._apply(db, manifest, records)
+                if manifest["role"] != "daily":
+                    latest[manifest["source"]["id"]] = (manifest, records)
+            # Unchanged sources are projected again on every live sync, so do that here too: details
+            # from a list that has since dropped a project must not outlive its membership.
+            for manifest, records in sorted(
+                latest.values(), key=lambda capture: capture[0]["captured_at"]
+            ):
+                self._project(db, manifest, records)
             if captures:
                 db.execute(
                     "INSERT INTO metadata VALUES ('last_synced_at',?)",

@@ -111,9 +111,11 @@ def test_unchanged_source_restores_shared_details_another_list_dropped(runtime):
     worker._capture("org/awesome-tools")
     manifests = len(list((lake.root / "manifests").glob("*.json")))
     assert worker._capture("org/awesome-databases") is True
-    alpha = store.projects(ids=["a/alpha"])["items"][0]
-    assert alpha["description"] == "Alpha in another category."
-    assert len(list((lake.root / "manifests").glob("*.json"))) == manifests
+    for _ in range(2):  # live, then rebuilt
+        alpha = store.projects(ids=["a/alpha"])["items"][0]
+        assert alpha["description"] == "Alpha in another category."
+        assert len(list((lake.root / "manifests").glob("*.json"))) == manifests
+        store.rebuild(lake)
 
 
 def test_digest_and_projection_are_written_together(runtime, monkeypatch):
@@ -137,6 +139,19 @@ def test_digest_and_projection_are_written_together(runtime, monkeypatch):
     payloads[tools] = changed
     assert worker._capture(tools) is True
     assert store.projects(source=tools)["items"][0]["id"] == "new/changed"
+
+
+def test_unchanged_source_is_archived_again_when_its_manifest_is_malformed(runtime):
+    _, store, lake, worker, _ = runtime
+    tools = "org/awesome-tools"
+    worker.sync()
+    event_id = store.metadata(f"capture:{tools}")["event_id"]
+    path = lake.root / "manifests" / f"{event_id}.json"
+    manifest = json.loads(path.read_bytes())
+    del manifest["bronze"]
+    path.write_text(json.dumps(manifest))
+    assert worker._capture(tools) is True
+    assert store.metadata(f"capture:{tools}")["event_id"] != event_id
 
 
 def test_unchanged_source_is_archived_again_when_its_capture_is_lost(runtime):
