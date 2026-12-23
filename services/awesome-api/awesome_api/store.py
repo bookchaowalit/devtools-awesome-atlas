@@ -275,6 +275,12 @@ class Store:
         )  # Validate ALL committed artifacts before modifying SQLite.
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            synced = {
+                row["id"]: row["last_synced_at"]
+                for row in db.execute(
+                    "SELECT id,last_synced_at FROM sources WHERE last_synced_at IS NOT NULL"
+                )
+            }
             for table in (
                 "daily_entries",
                 "daily_snapshots",
@@ -295,10 +301,11 @@ class Store:
                 self._apply(db, manifest, records)
                 if manifest["role"] != "daily":
                     latest[manifest["source"]["id"]] = (manifest, records)
-            # Unchanged sources are projected again on every live sync, so do that here too: details
-            # from a list that has since dropped a project must not outlive its membership.
-            for manifest, records in sorted(
-                latest.values(), key=lambda capture: capture[0]["captured_at"]
+            # Unchanged sources are projected again on every live sync, so do that here too, in the order
+            # of those syncs where it is known: shared details then end up as they were served.
+            for source_id, (manifest, records) in sorted(
+                latest.items(),
+                key=lambda item: synced.get(item[0]) or item[1][0]["captured_at"],
             ):
                 self._project(db, manifest, records)
             if captures:

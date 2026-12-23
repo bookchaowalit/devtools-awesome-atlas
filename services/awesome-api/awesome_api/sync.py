@@ -129,9 +129,9 @@ class Coordinator:
             manifest, records = self.lake.read(
                 self.lake.root / "manifests" / f"{last['event_id']}.json"
             )
+            return self.store.refresh(key, manifest, records)
         except (OSError, ValueError, KeyError, TypeError):
             return False  # Lost, damaged or malformed in the lake: archive it again.
-        return self.store.refresh(key, manifest, records)
 
     def _capture(self, source_id: str):
         self.store.attempted(source_id)

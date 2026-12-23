@@ -141,14 +141,31 @@ def test_digest_and_projection_are_written_together(runtime, monkeypatch):
     assert store.projects(source=tools)["items"][0]["id"] == "new/changed"
 
 
-def test_unchanged_source_is_archived_again_when_its_manifest_is_malformed(runtime):
+def test_rebuild_serves_the_shared_details_of_the_last_synced_list(runtime):
+    _, store, lake, worker, _ = runtime
+    worker.sync()
+    for source_id, text in (
+        ("org/awesome-databases", "Alpha in another category."),
+        ("org/awesome-tools", "Alpha useful project."),
+    ):
+        assert worker._capture(source_id) is True
+        for _ in range(2):  # live, then rebuilt
+            alpha = store.projects(ids=["a/alpha"])["items"][0]
+            assert alpha["description"] == text
+            store.rebuild(lake)
+
+
+@pytest.mark.parametrize("field", ["bronze", "event_id"])
+def test_unchanged_source_is_archived_again_when_its_manifest_is_malformed(
+    runtime, field
+):
     _, store, lake, worker, _ = runtime
     tools = "org/awesome-tools"
     worker.sync()
     event_id = store.metadata(f"capture:{tools}")["event_id"]
     path = lake.root / "manifests" / f"{event_id}.json"
     manifest = json.loads(path.read_bytes())
-    del manifest["bronze"]
+    del manifest[field]
     path.write_text(json.dumps(manifest))
     assert worker._capture(tools) is True
     assert store.metadata(f"capture:{tools}")["event_id"] != event_id
