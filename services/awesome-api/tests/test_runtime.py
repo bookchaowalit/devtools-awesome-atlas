@@ -155,6 +155,64 @@ def test_rebuild_serves_the_shared_details_of_the_last_synced_list(runtime):
             store.rebuild(lake)
 
 
+def test_repeated_rebuilds_keep_the_order_and_times_of_the_last_syncs(runtime):
+    _, store, lake, worker, _ = runtime
+    tools = "org/awesome-tools"
+    worker.sync()
+    assert worker._capture("org/awesome-databases") is True
+    assert worker._capture(tools) is True
+    expected = store.projects(source=tools)
+    synced = store.source_detail(tools)["last_synced_at"]
+    for _ in range(3):
+        store.rebuild(lake)
+        assert store.projects(source=tools) == expected
+        assert store.source_detail(tools)["last_synced_at"] == synced
+
+
+def test_rebuild_ends_on_a_newer_capture_that_was_never_projected(runtime, monkeypatch):
+    _, store, lake, worker, payloads = runtime
+    worker.sync()
+    worker.sync()  # Every source now has a sync time later than its capture.
+    payloads[ROOT] = CATALOG.replace(b"Developer Tools", b"Music")
+
+    def fail(*args):
+        raise OSError("projection unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "replace_capture", fail)
+        assert worker._capture(ROOT) is False
+    for _ in range(2):
+        store.rebuild(lake)
+        assert store.source_detail("org/awesome-tools")["category"] == "music"
+
+
+def test_rebuild_does_not_replay_a_refresh_that_never_happened(runtime):
+    _, store, lake, worker, payloads = runtime
+    tools = "org/awesome-tools"
+    worker.sync()
+    # Tools replaces the shared text, then drops the project; Databases is not synced again.
+    for payload in (TOOLS + b"\n", b"- [Beta](https://github.com/b/beta) - Beta."):
+        payloads[tools] = payload
+        assert worker._capture(tools) is True
+    for _ in range(3):  # live, then rebuilt
+        alpha = store.projects(ids=["a/alpha"])["items"][0]
+        assert alpha["description"] == "Alpha useful project."
+        store.rebuild(lake)
+
+
+@pytest.mark.parametrize("content", ["[]", "null", '"text"'])
+def test_unchanged_source_is_archived_again_when_its_manifest_is_not_an_object(
+    runtime, content
+):
+    _, store, lake, worker, _ = runtime
+    tools = "org/awesome-tools"
+    worker.sync()
+    event_id = store.metadata(f"capture:{tools}")["event_id"]
+    (lake.root / "manifests" / f"{event_id}.json").write_text(content)
+    assert worker._capture(tools) is True
+    assert store.metadata(f"capture:{tools}")["event_id"] != event_id
+
+
 @pytest.mark.parametrize("field", ["bronze", "event_id"])
 def test_unchanged_source_is_archived_again_when_its_manifest_is_malformed(
     runtime, field

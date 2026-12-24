@@ -296,22 +296,29 @@ class Store:
                 db.execute(f"DELETE FROM {table}")
             self._source(db, ROOT_SOURCE)
             self._daily_source(db, DAILY_SOURCE)
-            latest = {}
+            # A live sync projects an unchanged source again without a new capture. Replay the last such
+            # refresh of each source at its own time, with the capture that was current by then.
+            current = {}
             for manifest, records in captures:
-                self._apply(db, manifest, records)
-                if manifest["role"] != "daily":
-                    latest[manifest["source"]["id"]] = (manifest, records)
-            # Unchanged sources are projected again on every live sync, so do that here too, in the order
-            # of those syncs where it is known: shared details then end up as they were served.
-            for source_id, (manifest, records) in sorted(
-                latest.items(),
-                key=lambda item: synced.get(item[0]) or item[1][0]["captured_at"],
-            ):
-                self._project(db, manifest, records)
-            if captures:
+                source_id = manifest["source"]["id"]
+                if manifest["role"] != "daily" and manifest[
+                    "captured_at"
+                ] <= synced.get(source_id, ""):
+                    current[source_id] = (manifest, records)
+            events = [
+                (manifest, records, self._apply) for manifest, records in captures
+            ]
+            for source_id, (manifest, records) in current.items():
+                if manifest["captured_at"] < synced[source_id]:
+                    refresh = {**manifest, "captured_at": synced[source_id]}
+                    events.append((refresh, records, self._project))
+            events.sort(key=lambda event: event[0]["captured_at"])
+            for manifest, records, project in events:
+                project(db, manifest, records)
+            if events:
                 db.execute(
                     "INSERT INTO metadata VALUES ('last_synced_at',?)",
-                    (json.dumps(captures[-1][0]["captured_at"]),),
+                    (json.dumps(events[-1][0]["captured_at"]),),
                 )
         return len(captures)
 
