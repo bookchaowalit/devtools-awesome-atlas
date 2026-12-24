@@ -1,6 +1,7 @@
 """Bounded public README fetches and a fair, non-overlapping in-process scheduler."""
 
 import asyncio
+import json
 import threading
 from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
@@ -10,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from ._sentry import capture
 from .config import Config
 from .daily import DAILY_SOURCE, parse_daily, validate_date
-from .lake import Lake, utc_now
+from .lake import Lake, checksum, utc_now
 from .parser import ROOT_ID, canonical_repository, parse_catalog, parse_projects
 from .store import Store
 
@@ -88,6 +89,12 @@ def fetch_daily(source_id: str, requested_date: str, config: Config) -> bytes | 
         raise
 
 
+def capture_digest(raw: bytes, source: dict, records: list, names=None) -> str:
+    """Identity of a capture. An equal one adds nothing to the lake, but would use five inodes."""
+    parsed = json.dumps([source, records, names or {}], sort_keys=True)
+    return checksum(checksum(raw).encode() + parsed.encode())
+
+
 class Coordinator:
     def __init__(
         self, config: Config, store: Store, lake: Lake, fetch=None, daily_fetch=None
@@ -103,6 +110,28 @@ class Coordinator:
         self.lock = threading.Lock()
         self._reported = False  # one Sentry event per sync round, not one per source
         self.next_sync_at = utc_now() if config.sync_enabled else None
+
+    def _archive(self, key: str, digest: str, **capture):
+        """Commit a capture to the lake and project it, or reuse the last one when nothing changed."""
+        if self._reuse(key, digest):
+            return
+        # Forgotten until the new capture is both committed and projected, so a failure in between
+        # can never make older content look like the newest capture.
+        self.store.forget_capture(key)
+        manifest = self.lake.commit(**capture)
+        self.store.replace_capture(self.lake, manifest, (key, digest))
+
+    def _reuse(self, key: str, digest: str) -> bool:
+        last = self.store.metadata(key)
+        if not last or last["digest"] != digest:
+            return False
+        try:
+            manifest, records = self.lake.read(
+                self.lake.root / "manifests" / f"{last['event_id']}.json"
+            )
+            return self.store.refresh(key, manifest, records)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False  # Lost, damaged or malformed in the lake: archive it again.
 
     def _capture(self, source_id: str):
         self.store.attempted(source_id)
@@ -133,14 +162,17 @@ class Coordinator:
                 key: source[key]
                 for key in ("id", "name", "owner", "url", "category", "categories")
             }
-            manifest = self.lake.commit(
+            key = f"capture:{source_id}"
+            digest = capture_digest(raw, public_source, records, names)
+            self._archive(
+                key,
+                digest,
                 source=public_source,
                 raw=raw,
                 records=records,
                 role=role,
                 category_names=names,
             )
-            self.store.replace_capture(self.lake, manifest)
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)
@@ -155,14 +187,17 @@ class Coordinator:
             if not raw or len(raw) > self.config.max_readme_bytes:
                 raise ValueError("daily payload ว่างหรือเกินขนาดที่อนุญาต")
             records = parse_daily(raw, requested_date)
-            manifest = self.lake.commit(
+            key = f"capture:daily:{requested_date}"
+            digest = capture_digest(raw, DAILY_SOURCE, records)
+            self._archive(
+                key,
+                digest,
                 source=DAILY_SOURCE,
                 raw=raw,
                 records=records,
                 role="daily",
                 snapshot_date=requested_date,
             )
-            self.store.replace_capture(self.lake, manifest)
             return True
         except Exception as error:  # noqa: BLE001 - record the failure and keep syncing other sources
             self._report(error)
