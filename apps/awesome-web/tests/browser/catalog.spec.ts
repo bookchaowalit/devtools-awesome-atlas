@@ -132,3 +132,12 @@ test('backend error offers a working recovery', async ({ page }) => {
   await expect(page.locator('.project-card')).toHaveCount(24);
   await expect(page.getByRole('alert')).not.toBeVisible();
 });
+
+test('counts that have not loaded are not shown as zero', async ({ page }) => {
+  await fixtureAPI(page);
+  await page.route('**/api/v1/status', () => {});
+  await page.goto('/');
+  await expect(page.locator('.project-card')).toHaveCount(24);
+  await expect(page.locator('.hero-facts')).toContainText('… โปรเจกต์');
+  await expect(page.locator('.hero-facts')).not.toContainText('ยังไม่ซิงก์');
+});

@@ -3,6 +3,8 @@ import { mentionCount, sourceWarning } from '../src/CatalogPanels';
 import {
   DEFAULT_NAVIGATION,
   navigationQuery,
+  plainText,
+  projectName,
   projectQuery,
   readNavigation,
   readSaved,
@@ -102,5 +104,22 @@ describe('queries preserve user intent across pages and saved views', () => {
     );
     expect(query.get('kind')).toBe('all');
     expect(query.get('ids')).toBe('owner/repo');
+  });
+});
+
+describe('text from source lists', () => {
+  it('shows link text instead of Markdown syntax', () => {
+    expect(plainText('ECS benchmark. [⭐ 308](https://github.com/abeimler/ecs_benchmark) · last commit 2021')).toBe(
+      'ECS benchmark. ⭐ 308 · last commit 2021',
+    );
+    expect(plainText('Cut off [⭐ 5.7k](https://github.com/Confetti')).toBe('Cut off ⭐ 5.7k');
+    expect(plainText('Array[int] and (notes)')).toBe('Array[int] and (notes)');
+    expect(plainText('**Weather Prediction**')).toBe('Weather Prediction');
+    expect(plainText(']')).toBe('');
+  });
+  it('uses the repository name when a list linked only the star count', () => {
+    expect(projectName({ id: 'bevyengine/bevy', name: '⭐ 48.9k' })).toBe('bevy');
+    expect(projectName({ id: 'nvlabs/makani', name: '[code' })).toBe('makani');
+    expect(projectName({ id: 'amethyst/legion', name: 'legion' })).toBe('legion');
   });
 });
