@@ -276,6 +276,7 @@ test('mentions ranking uses the selected minimum, while daily ranking preserves 
   await expect(page.locator('.daily-credit')).toContainText(providerId);
   await expect(page.locator('.daily-credit')).toContainText(today);
   await page.getByRole('button', { name: 'หน้าถัดไป' }).click();
+  await expect(page.locator('.project-card')).toHaveCount(1);
   await expect(page.locator('.project-title')).toHaveText('daily-tool-24');
   await expect(page.locator('.rank-number')).toHaveText('#25');
   await expect(page.locator('.project-card')).toContainText('ยังไม่พบในลิสต์ที่อ่านแล้ว');
@@ -322,7 +323,7 @@ test('analysis views remain usable on mobile with source selection and snapshots
   await page.getByRole('button', { name: 'เปิดเมนู' }).click();
   await page.getByRole('button', { name: 'จัดอันดับ', exact: true }).click();
   await page.getByRole('tab', { name: 'อันดับรายวัน' }).click();
-  await expect(page.locator('.project-card')).toHaveCount(24);
+  await expect(page.locator('.project-card')).toHaveCount(12);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

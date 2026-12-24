@@ -1,6 +1,7 @@
 import type { CompareMode } from './types';
 
-export const PAGE_SIZE = 24;
+// Phones show one card per row, so a page of 24 is a very long scroll there.
+export const PAGE_SIZE = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 480px)').matches ? 12 : 24;
 export const SAVED_KEY = 'awesome-atlas-saved-v1';
 const REPO_ID = /^[a-z\d][a-z\d-]*\/[a-z\d_.-]+$/i;
 
@@ -115,4 +116,19 @@ export function navigationQuery(nav: Navigation): string {
     if (nav.ranking === 'mentions') params.set('min_sources', String(nav.minSources));
   }
   return params.toString();
+}
+
+/** Source lists put Markdown in descriptions; show the text, not the syntax or a stray bracket left by a link. */
+export function plainText(markdown: string): string {
+  const text = markdown
+    .replace(/!?\[([^\]]*)\]\([^)]*(?:\)|$)/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /[\p{L}\p{N}]/u.test(text) ? text : '';
+}
+/** Some lists link "code" or a star count instead of the project; the repository name says more. */
+export function projectName(project: { id: string; name: string }): string {
+  const name = project.name.trim();
+  return /^\[*(?:code|github|⭐\s*[\d.,]+k?)\]*$/i.test(name) ? project.id.split('/')[1] : name;
 }

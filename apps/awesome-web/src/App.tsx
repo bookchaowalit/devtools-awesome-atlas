@@ -36,6 +36,8 @@ import {
   DEFAULT_NAVIGATION,
   navigationQuery,
   PAGE_SIZE,
+  plainText,
+  projectName,
   projectQuery,
   readNavigation,
   readSaved,
@@ -76,6 +78,8 @@ const LABELS: Record<string, string> = {
   hardware: 'ฮาร์ดแวร์',
 };
 const number = (n: number) => new Intl.NumberFormat('en-US').format(n);
+// A count that has not arrived is not zero.
+const count = (n: number | undefined) => (n === undefined ? '…' : number(n));
 const categoryLabel = (c: Category) => LABELS[c.id] || c.name;
 function categoryIcon(id: string) {
   if (/data/.test(id)) return Database;
@@ -124,6 +128,7 @@ function ProjectCard({
   dailySource?: DailySource;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const name = projectName(project);
   const category = categories.find((c) => c.id === project.categories[0]);
   const source = sources.find((s) => project.source_ids.includes(s.id));
   const label = category ? categoryLabel(category) : 'โอเพนซอร์ส';
@@ -136,7 +141,7 @@ function ProjectCard({
           </span>
         )}
         <span className={`project-avatar ${avatarClass(project.owner)}`} aria-hidden="true">
-          {project.name
+          {name
             .replace(/^awesome-/, '')
             .slice(0, 2)
             .toUpperCase()}
@@ -144,12 +149,12 @@ function ProjectCard({
         <div className="project-identity">
           {project.kind === 'list' ? (
             <button type="button" className="project-title internal-list" onClick={() => onOpenList(project.id)}>
-              {project.name}
+              {name}
               <ArrowRight size={14} />
             </button>
           ) : (
             <a href={project.url} target="_blank" rel="noopener noreferrer" className="project-title">
-              {project.name}
+              {name}
               <ArrowUpRight size={14} />
             </a>
           )}
@@ -159,7 +164,7 @@ function ProjectCard({
           type="button"
           className={`icon-button save-button ${saved ? 'saved' : ''}`}
           onClick={onSave}
-          aria-label={`${saved ? 'เลิกบันทึก' : 'บันทึก'} ${project.name}`}
+          aria-label={`${saved ? 'เลิกบันทึก' : 'บันทึก'} ${name}`}
           aria-pressed={saved}
           title={saved ? 'เลิกบันทึก' : 'บันทึกโปรเจกต์'}
         >
@@ -167,7 +172,7 @@ function ProjectCard({
         </button>
       </div>
       <p className="project-description">
-        {project.description ||
+        {plainText(project.description) ||
           (dailySource
             ? 'ต้นทางอันดับไม่ให้คำอธิบาย เปิด GitHub เพื่อดูรายละเอียด'
             : !project.source_ids.length
@@ -182,7 +187,7 @@ function ProjectCard({
         {rank !== undefined && !mentionCount(project) && <span className="plain-tag">ยังไม่พบในลิสต์ที่อ่านแล้ว</span>}
         {project.sections?.[0] && (
           <span className="plain-tag section-tag" title={project.sections.join(' · ')}>
-            {project.sections[0]}
+            {plainText(project.sections[0])}
           </span>
         )}
       </div>
@@ -198,7 +203,7 @@ function ProjectCard({
             type="button"
             className="source-toggle"
             onClick={() => setExpanded(!expanded)}
-            aria-label={`${expanded ? 'ซ่อน' : 'ดู'}ที่มาของ ${project.name}`}
+            aria-label={`${expanded ? 'ซ่อน' : 'ดู'}ที่มาของ ${name}`}
             aria-expanded={expanded}
           >
             <BookOpen size={13} />
@@ -210,7 +215,7 @@ function ProjectCard({
           href={project.url}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`เปิด ${project.name} บน GitHub`}
+          aria-label={`เปิด ${name} บน GitHub`}
           className="repo-link"
         >
           <Github size={16} />
@@ -350,16 +355,17 @@ export default function App() {
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     async function loadMetadata() {
       try {
-        const [cats, lists, sync] = await Promise.all([
-          getJSON<{ items: Category[] }>('categories', controller.signal),
-          getJSON<{ items: Source[] }>('sources', controller.signal),
-          getJSON<SyncStatus>('status', controller.signal),
+        // Each part shows as soon as it arrives; the slowest one takes several seconds.
+        const load = async <T,>(path: string, show: (data: T) => void) => {
+          const data = await getJSON<T>(path, controller.signal);
+          if (!controller.signal.aborted) show(data);
+        };
+        await Promise.all([
+          load<{ items: Category[] }>('categories', (data) => setCategories(data.items)),
+          load<{ items: Source[] }>('sources', (data) => setSources(data.items)),
+          load<SyncStatus>('status', setStatus),
         ]);
-        if (controller.signal.aborted) return;
-        setCategories(cats.items);
-        setSources(lists.items);
-        setStatus(sync);
-        setMetadataError(null);
+        if (!controller.signal.aborted) setMetadataError(null);
       } catch (err) {
         if (!cancelled)
           setMetadataError(
@@ -568,12 +574,15 @@ export default function App() {
       (!category || s.category === category),
   );
   const pageCount = Math.ceil(results.total / PAGE_SIZE);
-  const statusText =
-    status?.state === 'syncing'
+  const statusText = !status
+    ? metadataError
+      ? 'โหลดสถานะไม่ได้'
+      : 'กำลังโหลดสถานะ'
+    : status.state === 'syncing'
       ? 'กำลังซิงก์จาก GitHub'
-      : status?.state === 'degraded'
+      : status.state === 'degraded'
         ? 'บางแหล่งซิงก์ไม่สำเร็จ'
-        : status?.last_synced_at
+        : status.last_synced_at
           ? 'อัปเดตอัตโนมัติเปิดอยู่'
           : 'กำลังรอข้อมูล';
   const activeSource = sources.find((source) => source.id === nav.source);
@@ -611,7 +620,7 @@ export default function App() {
               className={view === 'lists' || view === 'list' ? 'active' : ''}
             >
               <Layers size={19} />
-              Awesome lists<span className="nav-count">{number(status?.list_count || 0)}</span>
+              Awesome lists<span className="nav-count">{count(status?.list_count)}</span>
             </button>
             <button type="button" onClick={() => navigate('compare')} className={view === 'compare' ? 'active' : ''}>
               <GitCompareArrows size={19} />
@@ -633,7 +642,7 @@ export default function App() {
           <div className="sidebar-divider" />
           <div className="sidebar-label">
             <span>ค้นหาตามหมวดหมู่</span>
-            <span>{categories.length}</span>
+            <span>{categories.length || '…'}</span>
           </div>
           <nav className="category-nav" aria-label="หมวดหมู่">
             <button type="button" className={!category ? 'selected' : ''} onClick={() => pickCategory('')}>
@@ -729,17 +738,17 @@ export default function App() {
                 <div className="hero-facts">
                   <span>
                     <Box size={15} />
-                    <strong>{number(status?.project_count || 0)}</strong> โปรเจกต์
+                    <strong>{count(status?.project_count)}</strong> โปรเจกต์
                   </span>
                   <i />
                   <span>
                     <Layers size={15} />
-                    <strong>{number(status?.list_count || 0)}</strong> awesome lists
+                    <strong>{count(status?.list_count)}</strong> awesome lists
                   </span>
                   <i />
                   <span>
                     <span className="status-dot" />
-                    {timeLabel(status?.last_synced_at || null)}
+                    {status ? timeLabel(status.last_synced_at) : 'กำลังโหลด'}
                   </span>
                 </div>
               </div>
@@ -897,8 +906,11 @@ export default function App() {
                   {activeCategory ? categoryLabel(activeCategory) : view === 'explore' ? 'ค้นพบสิ่งที่น่าสนใจ' : names[view]}
                 </h2>
                 <span>
-                  {number(view === 'sources' ? sourceResults.length : results.total)}{' '}
-                  {view === 'sources' ? 'แหล่งข้อมูล' : 'รายการ'}
+                  {view === 'sources'
+                    ? `${number(sourceResults.length)} แหล่งข้อมูล`
+                    : loading && !results.items.length
+                      ? 'กำลังโหลด'
+                      : `${number(results.total)} รายการ`}
                   {q && ` สำหรับ “${q}”`}
                 </span>
               </div>
@@ -1049,7 +1061,7 @@ export default function App() {
                 )}
               </div>
             ) : loading && !results.items.length ? (
-              <div className="project-grid" aria-busy="true" aria-label="กำลังโหลดโปรเจกต์">
+              <section className="project-grid" aria-busy="true" aria-label="กำลังโหลดโปรเจกต์">
                 {Array.from({ length: 6 }, (_, i) => (
                   <div key={i} className="skeleton-card">
                     <div />
@@ -1058,7 +1070,7 @@ export default function App() {
                     <span />
                   </div>
                 ))}
-              </div>
+              </section>
             ) : results.items.length ? (
               <div
                 className={`project-grid ${compact ? 'list-layout' : ''} ${loading ? 'loading' : ''}`}
