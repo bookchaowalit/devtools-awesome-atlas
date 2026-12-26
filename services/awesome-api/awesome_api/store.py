@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .daily import DAILY_SOURCE
-from .lake import Lake, utc_now
+from .lake import Lake, checksum, utc_now
 from .parser import ROOT_ID
 
 ROOT_SOURCE = {
@@ -49,6 +49,8 @@ class Store:
                 CREATE TABLE IF NOT EXISTS categories (id TEXT PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS applied_captures (event_id TEXT PRIMARY KEY);
+                -- Last unchanged sync of each capture. The lake has no record of it, so rebuild keeps it.
+                CREATE TABLE IF NOT EXISTS refreshes (event_id TEXT PRIMARY KEY, refreshed_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS daily_sources (
                     id TEXT PRIMARY KEY,name TEXT NOT NULL,url TEXT NOT NULL,description TEXT NOT NULL,
                     last_synced_at TEXT,error TEXT
@@ -275,11 +277,9 @@ class Store:
         )  # Validate ALL committed artifacts before modifying SQLite.
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            synced = {
-                row["id"]: row["last_synced_at"]
-                for row in db.execute(
-                    "SELECT id,last_synced_at FROM sources WHERE last_synced_at IS NOT NULL"
-                )
+            refreshed = {
+                row["event_id"]: row["refreshed_at"]
+                for row in db.execute("SELECT event_id,refreshed_at FROM refreshes")
             }
             for table in (
                 "daily_entries",
@@ -297,21 +297,18 @@ class Store:
             self._source(db, ROOT_SOURCE)
             self._daily_source(db, DAILY_SOURCE)
             # A live sync projects an unchanged source again without a new capture. Replay the last such
-            # refresh of each source at its own time, with the capture that was current by then.
-            current = {}
-            for manifest, records in captures:
-                source_id = manifest["source"]["id"]
-                if manifest["role"] != "daily" and manifest[
-                    "captured_at"
-                ] <= synced.get(source_id, ""):
-                    current[source_id] = (manifest, records)
+            # refresh of every capture at its own time: a later capture may have dropped a project
+            # whose shared details the refresh had set.
             events = [
                 (manifest, records, self._apply) for manifest, records in captures
             ]
-            for source_id, (manifest, records) in current.items():
-                if manifest["captured_at"] < synced[source_id]:
-                    refresh = {**manifest, "captured_at": synced[source_id]}
-                    events.append((refresh, records, self._project))
+            for manifest, records in captures:
+                if manifest["event_id"] in refreshed:
+                    refresh = {
+                        **manifest,
+                        "captured_at": refreshed[manifest["event_id"]],
+                    }
+                    events.append((refresh, records, self._refresh))
             events.sort(key=lambda event: event[0]["captured_at"])
             for manifest, records, project in events:
                 project(db, manifest, records)
@@ -357,14 +354,29 @@ class Store:
         last = {
             "digest": digest,
             "event_id": manifest["event_id"],
+            "manifest": self._manifest_checksum(manifest),
             "projected": self._projected(db, manifest),
         }
         self._metadata(db, key, last)
 
+    @staticmethod
+    def _manifest_checksum(manifest):
+        return checksum(json.dumps(manifest, sort_keys=True).encode())
+
+    def _refresh(self, db, manifest, records):
+        """Project an unchanged capture again; its captured_at is the time of the refresh."""
+        if manifest["role"] == "daily":
+            db.execute(
+                "UPDATE daily_sources SET last_synced_at=? WHERE id=?",
+                (manifest["captured_at"], manifest["source"]["id"]),
+            )
+        else:
+            self._project(db, manifest, records)
+
     def refresh(self, key: str, manifest: dict, records: list) -> bool:
         """Project the last capture again: another source may have changed shared rows since.
 
-        False when SQLite no longer serves that capture."""
+        False when its manifest has changed or SQLite no longer serves that capture."""
         now = utc_now()
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -374,18 +386,17 @@ class Store:
             last = json.loads(row[0]) if row else None
             if (
                 not last
-                or last["event_id"] != manifest["event_id"]
+                or last.get("manifest") != self._manifest_checksum(manifest)
                 or last["projected"] != self._projected(db, manifest)
             ):
                 return False
-            if manifest["role"] == "daily":
-                db.execute(
-                    "UPDATE daily_sources SET last_synced_at=? WHERE id=?",
-                    (now, manifest["source"]["id"]),
-                )
-            else:
-                self._project(db, {**manifest, "captured_at": now}, records)
-                self._remember(db, key, last["digest"], manifest)
+            self._refresh(db, {**manifest, "captured_at": now}, records)
+            self._remember(db, key, last["digest"], manifest)
+            db.execute(
+                """INSERT INTO refreshes VALUES (?,?)
+                ON CONFLICT(event_id) DO UPDATE SET refreshed_at=excluded.refreshed_at""",
+                (manifest["event_id"], now),
+            )
         return True
 
     def forget_capture(self, key: str):

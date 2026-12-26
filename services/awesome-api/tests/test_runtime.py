@@ -200,6 +200,49 @@ def test_rebuild_does_not_replay_a_refresh_that_never_happened(runtime):
         store.rebuild(lake)
 
 
+def test_rebuild_replays_a_refresh_from_before_the_source_dropped_the_project(runtime):
+    _, store, lake, worker, payloads = runtime
+    databases = "org/awesome-databases"
+    worker.sync()
+    assert worker._capture("org/awesome-tools") is True
+    assert worker._capture(databases) is True
+    payloads[databases] = b"- [Gamma](https://github.com/c/gamma) - A database."
+    assert worker._capture(databases) is True
+    expected = store.projects(kind="all")
+    alpha = store.projects(ids=["a/alpha"])["items"][0]
+    assert alpha["name"] == "Alpha DB"
+    for _ in range(2):
+        store.rebuild(lake)
+        assert store.projects(kind="all") == expected
+
+
+def test_rebuild_keeps_the_time_of_an_unchanged_daily_sync(runtime):
+    _, store, lake, worker, _ = runtime
+    day = worker.today().isoformat()
+    worker.daily_fetch = lambda source, requested: daily_payload(day, "a/alpha")
+    assert worker._capture_daily(day) is True
+    assert worker._capture_daily(day) is True
+    expected = store.daily(date=day)
+    assert expected["source"]["last_synced_at"] > expected["captured_at"]
+    for _ in range(2):
+        store.rebuild(lake)
+        assert store.daily(date=day) == expected
+
+
+def test_unchanged_source_is_archived_again_when_its_manifest_was_altered(runtime):
+    _, store, lake, worker, _ = runtime
+    worker.sync()
+    event_id = store.metadata(f"capture:{ROOT}")["event_id"]
+    path = lake.root / "manifests" / f"{event_id}.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["category_names"]["databases"] = "Corrupted"
+    path.write_text(json.dumps(manifest))
+    assert worker._capture(ROOT) is True
+    assert store.metadata(f"capture:{ROOT}")["event_id"] != event_id
+    names = {item["id"]: item["name"] for item in store.categories()}
+    assert names["databases"] == "Databases"
+
+
 @pytest.mark.parametrize("content", ["[]", "null", '"text"'])
 def test_unchanged_source_is_archived_again_when_its_manifest_is_not_an_object(
     runtime, content
