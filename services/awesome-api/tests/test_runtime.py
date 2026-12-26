@@ -232,6 +232,7 @@ def test_rebuild_keeps_the_time_of_an_unchanged_daily_sync(runtime):
 def test_unchanged_source_is_archived_again_when_its_manifest_was_altered(runtime):
     _, store, lake, worker, _ = runtime
     worker.sync()
+    worker.sync()  # The altered capture also has a refresh to replay.
     event_id = store.metadata(f"capture:{ROOT}")["event_id"]
     path = lake.root / "manifests" / f"{event_id}.json"
     manifest = json.loads(path.read_bytes())
@@ -239,8 +240,10 @@ def test_unchanged_source_is_archived_again_when_its_manifest_was_altered(runtim
     path.write_text(json.dumps(manifest))
     assert worker._capture(ROOT) is True
     assert store.metadata(f"capture:{ROOT}")["event_id"] != event_id
-    names = {item["id"]: item["name"] for item in store.categories()}
-    assert names["databases"] == "Databases"
+    for _ in range(3):  # live, then rebuilt: the replacement is newer than that refresh
+        names = {item["id"]: item["name"] for item in store.categories()}
+        assert names["databases"] == "Databases"
+        store.rebuild(lake)
 
 
 @pytest.mark.parametrize("content", ["[]", "null", '"text"'])
