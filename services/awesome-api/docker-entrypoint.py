@@ -10,10 +10,15 @@ def prepare_runtime(runtime: Path, uid: int, gid: int):
     runtime.mkdir(parents=True, exist_ok=True)
     if os.geteuid() == 0:
         # Railway mounts fresh volumes as root; restored captures may also be root-owned.
+        # Only what has another owner is written to: the lake holds hundreds of thousands
+        # of files, and this runs before the health check is answered.
         os.chown(runtime, uid, gid)
         for directory, directories, filenames in os.walk(runtime, followlinks=False):
             for name in [*directories, *filenames]:
-                os.chown(Path(directory) / name, uid, gid, follow_symlinks=False)
+                path = Path(directory) / name
+                info = path.lstat()
+                if (info.st_uid, info.st_gid) != (uid, gid):
+                    os.chown(path, uid, gid, follow_symlinks=False)
 
 
 def main():
