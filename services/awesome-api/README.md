@@ -120,7 +120,7 @@ docker run --rm -p 3510:3510 -v awesome-api-runtime:/data awesome-api
 ```
 
 entrypoint เตรียมสิทธิ์ directory ของ volume แล้วลดสิทธิ์เป็น user `app`
-(ไล่ตั้งเจ้าของไฟล์ทั้ง volume เฉพาะครั้งแรก; หลังกู้ไฟล์คืนด้วย root ให้ตั้ง `AWESOME_API_FIX_OWNERSHIP=1` หนึ่งครั้ง)
+(ไล่ตั้งเจ้าของไฟล์เฉพาะส่วนที่ยังไม่ใช่ของ `app`; หลังกู้ไฟล์เดี่ยวที่อยู่ลึกใน lake ด้วย root ให้ตั้ง `AWESOME_API_FIX_OWNERSHIP=1` หนึ่งครั้ง)
 ก่อนรัน Uvicorn เป็น process หลัก ใช้ `PORT` เมื่อกำหนดและค่าเริ่มต้น 3510
 `Dockerfile.dockerignore` จำกัด root build context ให้มีเฉพาะ build inputs ของ service นี้
 
