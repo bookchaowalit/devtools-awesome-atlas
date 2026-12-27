@@ -11,35 +11,48 @@ def owned_by(path: Path, uid: int, gid: int) -> bool:
     return (info.st_uid, info.st_gid) == (uid, gid)
 
 
-def hand_over(folder: Path, uid: int, gid: int, deep: bool, levels: int = 2):
-    """Give what has another owner to the app; `folder` itself is the caller's job.
+def hand_over(folder: Path, uid: int, gid: int, levels: int | None = None):
+    """Give everything in `folder` that has another owner to the app, inside out.
 
-    A folder is handed over after its content, so one that already belongs to the app is
-    done, also when a start was cut short. The first `levels` levels are always looked at.
+    With `levels`, folders the app owns are entered only that deep; a folder with another
+    owner is always done completely.
     """
     for path in folder.iterdir():
-        owned = owned_by(path, uid, gid)
-        if path.is_dir() and not path.is_symlink():
-            if deep or not owned:
-                hand_over(path, uid, gid, deep=True)
-            elif levels > 1:
-                hand_over(path, uid, gid, deep=False, levels=levels - 1)
-        if not owned:
-            os.chown(path, uid, gid, follow_symlinks=False)
+        try:
+            owned = owned_by(path, uid, gid)
+            if path.is_dir() and not path.is_symlink():
+                if levels is None or not owned:
+                    hand_over(path, uid, gid)
+                elif levels > 1:
+                    hand_over(path, uid, gid, levels - 1)
+            if not owned:
+                os.chown(path, uid, gid, follow_symlinks=False)
+        except FileNotFoundError:
+            continue  # the running API replaced it
 
 
-def prepare_runtime(runtime: Path, uid: int, gid: int, fix_ownership: bool = False):
+def prepare_runtime(runtime: Path, uid: int, gid: int):
+    """Hand the volume to the app: what it needs to start now, the rest beside it.
+
+    Railway mounts fresh volumes as root; restored captures may also be root-owned. The lake
+    holds hundreds of thousands of files, and looking at every one before the start took
+    longer than the 120 s health check. So the top of the tree is done first, and a child
+    process that still is root looks at the rest while the API runs.
+    """
     runtime.mkdir(parents=True, exist_ok=True)
     if os.geteuid() != 0:
         return
-    # Railway mounts fresh volumes as root; restored captures may also be root-owned.
-    # The lake holds hundreds of thousands of files, and changing the owner of every one
-    # took longer than the 120 s health check. The app writes as `uid` itself, so only
-    # what has another owner is walked. After restoring single files deep in the lake as
-    # root, set AWESOME_API_FIX_OWNERSHIP=1 once: it looks at every file.
-    deep = fix_ownership or not owned_by(runtime, uid, gid)
-    hand_over(runtime, uid, gid, deep)
     os.chown(runtime, uid, gid)
+    hand_over(runtime, uid, gid, levels=2)
+    if os.fork() == 0:
+        status = 1
+        try:
+            hand_over(runtime, uid, gid)
+            status = 0
+        except OSError as error:
+            print(f"entrypoint: ownership repair stopped: {error}", file=sys.stderr)
+        finally:
+            os._exit(status)
 
 
 def main():
@@ -60,12 +73,7 @@ def main():
     app = pwd.getpwnam("app")
     if os.geteuid() not in {0, app.pw_uid}:
         raise SystemExit("entrypoint ต้องเริ่มด้วย root หรือ app")
-    prepare_runtime(
-        runtime,
-        app.pw_uid,
-        app.pw_gid,
-        fix_ownership=os.environ.get("AWESOME_API_FIX_OWNERSHIP") == "1",
-    )
+    prepare_runtime(runtime, app.pw_uid, app.pw_gid)
     if os.geteuid() == 0:
         os.setgroups([])
         os.setgid(app.pw_gid)

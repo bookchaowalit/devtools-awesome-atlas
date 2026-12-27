@@ -1,4 +1,4 @@
-"""The container start must not touch every lake file each time (health check: 120 s)."""
+"""The API must start before every lake file has been looked at (health check: 120 s)."""
 
 import runpy
 from pathlib import Path
@@ -11,52 +11,60 @@ prepare_runtime = ENTRYPOINT["prepare_runtime"]
 APP = 10001
 
 
+class ChildExit(Exception):
+    pass
+
+
 @pytest.fixture
 def volume(tmp_path, monkeypatch):
+    """data/lake/manifests/2026/manifest.json, root-owned unless named in `owned`."""
     runtime = tmp_path / "data"
-    (runtime / "lake" / "manifests").mkdir(parents=True)
-    (runtime / "lake" / "manifests" / "manifest.json").write_text("{}")
-    state = SimpleNamespace(runtime=runtime, owners={}, changed=[])
+    (runtime / "lake" / "manifests" / "2026").mkdir(parents=True)
+    (runtime / "lake" / "manifests" / "2026" / "manifest.json").write_text("{}")
+    state = SimpleNamespace(runtime=runtime, owned=set(), seen=[], changed=[], fork=1)
 
     def owned_by(path, uid, gid):
-        return state.owners.get(path.name, 0) == uid == gid
+        assert (uid, gid) == (APP, APP)
+        state.seen.append(path.name)
+        return path.name in state.owned
 
     def chown(path, uid, gid, **_):
-        assert (uid, gid) == (APP, APP)
+        state.owned.add(Path(path).name)
         state.changed.append(Path(path).name)
+
+    def leave(status):
+        raise ChildExit(status)
 
     monkeypatch.setitem(prepare_runtime.__globals__, "owned_by", owned_by)
     monkeypatch.setattr("os.geteuid", lambda: 0)
     monkeypatch.setattr("os.chown", chown)
+    monkeypatch.setattr("os.fork", lambda: state.fork)
+    monkeypatch.setattr("os._exit", leave)
     return state
 
 
-def test_a_fresh_volume_is_handed_over_from_the_inside_out(volume):
+def test_a_fresh_volume_is_the_apps_before_the_api_starts(volume):
     prepare_runtime(volume.runtime, APP, APP)
-    assert volume.changed == ["manifest.json", "manifests", "lake", "data"]
+    assert volume.changed == ["data", "manifest.json", "2026", "manifests", "lake"]
 
 
-def test_a_volume_the_app_owns_is_not_walked_again(volume):
-    volume.owners = {"data": APP, "lake": APP, "manifests": APP}
-    # Its owner is wrong on purpose: a normal start must not even look at it.
+def test_the_api_does_not_wait_for_files_deep_in_the_lake(volume):
+    volume.owned = {"data", "lake", "manifests"}
     prepare_runtime(volume.runtime, APP, APP)
-    assert volume.changed == ["data"]
+    assert volume.seen == ["lake", "manifests"]
 
 
-def test_a_database_restored_as_root_is_repaired_without_walking_the_lake(volume):
-    volume.owners = {"data": APP, "lake": APP, "manifests": APP}
+def test_a_database_restored_as_root_is_repaired_before_the_start(volume):
+    volume.owned = {"data", "lake", "manifests"}
     (volume.runtime / "catalog.sqlite3").write_text("")
     prepare_runtime(volume.runtime, APP, APP)
-    assert volume.changed == ["catalog.sqlite3", "data"]
+    assert "catalog.sqlite3" in volume.changed
 
 
-def test_a_lake_folder_restored_as_root_is_repaired(volume):
-    volume.owners = {"data": APP, "lake": APP}
-    prepare_runtime(volume.runtime, APP, APP)
-    assert volume.changed == ["manifest.json", "manifests", "data"]
-
-
-def test_deep_files_are_repaired_on_request(volume):
-    volume.owners = {"data": APP, "lake": APP, "manifests": APP}
-    prepare_runtime(volume.runtime, APP, APP, fix_ownership=True)
-    assert volume.changed == ["manifest.json", "data"]
+def test_the_child_process_repairs_the_rest(volume):
+    volume.owned = {"data", "lake", "manifests"}
+    volume.fork = 0
+    with pytest.raises(ChildExit) as leaving:
+        prepare_runtime(volume.runtime, APP, APP)
+    assert leaving.value.args == (0,)
+    assert volume.changed == ["data", "manifest.json", "2026"]
