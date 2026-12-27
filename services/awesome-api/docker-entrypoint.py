@@ -6,14 +6,22 @@ import sys
 from pathlib import Path
 
 
-def prepare_runtime(runtime: Path, uid: int, gid: int):
+def prepare_runtime(runtime: Path, uid: int, gid: int, fix_ownership: bool = False):
     runtime.mkdir(parents=True, exist_ok=True)
-    if os.geteuid() == 0:
-        # Railway mounts fresh volumes as root; restored captures may also be root-owned.
-        os.chown(runtime, uid, gid)
-        for directory, directories, filenames in os.walk(runtime, followlinks=False):
-            for name in [*directories, *filenames]:
-                os.chown(Path(directory) / name, uid, gid, follow_symlinks=False)
+    if os.geteuid() != 0:
+        return
+    # Railway mounts fresh volumes as root; restored captures may also be root-owned.
+    # The lake holds hundreds of thousands of files, and changing the owner of every one took
+    # longer than the 120 s health check. The app writes as `uid` itself, so walk the tree only
+    # while the runtime directory is not owned by it. It is handed over last: a walk that was cut
+    # short starts again. After restoring files as root, set AWESOME_API_FIX_OWNERSHIP=1 once.
+    owner = runtime.stat()
+    if (owner.st_uid, owner.st_gid) == (uid, gid) and not fix_ownership:
+        return
+    for directory, directories, filenames in os.walk(runtime, followlinks=False):
+        for name in [*directories, *filenames]:
+            os.chown(Path(directory) / name, uid, gid, follow_symlinks=False)
+    os.chown(runtime, uid, gid)
 
 
 def main():
@@ -25,16 +33,18 @@ def main():
         raise SystemExit("PORT ต้องอยู่ระหว่าง 1 และ 65535")
 
     runtime = Path(os.environ.get("AWESOME_API_RUNTIME_DIR") or "/data").resolve()
-    if not any(
-        runtime == base or runtime.is_relative_to(base)
-        for base in (Path("/data"), Path("/app/.runtime"))
-    ):
+    if not any(runtime == base or runtime.is_relative_to(base) for base in (Path("/data"), Path("/app/.runtime"))):
         raise SystemExit("Docker runtime ต้องอยู่ใต้ /data หรือ /app/.runtime")
     os.environ["AWESOME_API_RUNTIME_DIR"] = str(runtime)
     app = pwd.getpwnam("app")
     if os.geteuid() not in {0, app.pw_uid}:
         raise SystemExit("entrypoint ต้องเริ่มด้วย root หรือ app")
-    prepare_runtime(runtime, app.pw_uid, app.pw_gid)
+    prepare_runtime(
+        runtime,
+        app.pw_uid,
+        app.pw_gid,
+        fix_ownership=os.environ.get("AWESOME_API_FIX_OWNERSHIP") == "1",
+    )
     if os.geteuid() == 0:
         os.setgroups([])
         os.setgid(app.pw_gid)
