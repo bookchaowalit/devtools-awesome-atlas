@@ -33,7 +33,10 @@ def main():
         raise SystemExit("PORT ต้องอยู่ระหว่าง 1 และ 65535")
 
     runtime = Path(os.environ.get("AWESOME_API_RUNTIME_DIR") or "/data").resolve()
-    if not any(runtime == base or runtime.is_relative_to(base) for base in (Path("/data"), Path("/app/.runtime"))):
+    if not any(
+        runtime == base or runtime.is_relative_to(base)
+        for base in (Path("/data"), Path("/app/.runtime"))
+    ):
         raise SystemExit("Docker runtime ต้องอยู่ใต้ /data หรือ /app/.runtime")
     os.environ["AWESOME_API_RUNTIME_DIR"] = str(runtime)
     app = pwd.getpwnam("app")

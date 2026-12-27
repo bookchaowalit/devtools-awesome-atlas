@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-SPEC = importlib.util.spec_from_file_location("docker_entrypoint", Path(__file__).parents[1] / "docker-entrypoint.py")
+SPEC = importlib.util.spec_from_file_location(
+    "docker_entrypoint", Path(__file__).parents[1] / "docker-entrypoint.py"
+)
 entrypoint = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(entrypoint)
 APP = 10001
@@ -22,7 +24,9 @@ def volume(tmp_path, monkeypatch):
 
     def stat(path, **kwargs):
         if path == runtime:
-            return SimpleNamespace(st_uid=state.owner, st_gid=state.owner, st_mode=0o40755)
+            return SimpleNamespace(
+                st_uid=state.owner, st_gid=state.owner, st_mode=0o40755
+            )
         return real_stat(path, **kwargs)
 
     def chown(path, uid, gid, **_):
