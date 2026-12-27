@@ -23,6 +23,8 @@ web service ตั้ง `AWESOME_API_ORIGIN=http://awesome-api.railway.internal
 API ตั้ง `AWESOME_API_RUNTIME_DIR=/data`, `AWESOME_API_SYNC_ENABLED=true`,
 `AWESOME_API_SYNC_INTERVAL_SECONDS=1800` และ `AWESOME_API_MAX_SOURCES=16`
 ไม่มี provider token หรือ shared Solo Empire database ในทั้งสอง service
+health check ของ API รอได้ 600 วินาที เพราะ entrypoint ตรวจเจ้าของไฟล์ทั้ง lake ก่อนเปิด server
+(2026-12-23 ใช้ 128 วินาที; ค่าเดิม 120 วินาทีทำให้ deploy วันที่ 2026-12-26 ล้มและ API ดับ)
 ใช้หนึ่ง replica ต่อ service; ปิด app sleeping และไม่เพิ่ม cron ที่ซ้ำกับ worker
 
 Railway settings ตั้งผ่าน Railway connector โดยตรง: Dockerfile paths,
