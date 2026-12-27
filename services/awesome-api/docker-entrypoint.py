@@ -6,17 +6,24 @@ import sys
 from pathlib import Path
 
 
+def owned_by(path: Path, uid: int, gid: int) -> bool:
+    info = path.lstat()
+    return (info.st_uid, info.st_gid) == (uid, gid)
+
+
 def prepare_runtime(runtime: Path, uid: int, gid: int, fix_ownership: bool = False):
     runtime.mkdir(parents=True, exist_ok=True)
     if os.geteuid() != 0:
         return
     # Railway mounts fresh volumes as root; restored captures may also be root-owned.
-    # The lake holds hundreds of thousands of files, and changing the owner of every one took
-    # longer than the 120 s health check. The app writes as `uid` itself, so walk the tree only
-    # while the runtime directory is not owned by it. It is handed over last: a walk that was cut
-    # short starts again. After restoring files as root, set AWESOME_API_FIX_OWNERSHIP=1 once.
-    owner = runtime.stat()
-    if (owner.st_uid, owner.st_gid) == (uid, gid) and not fix_ownership:
+    # The lake holds hundreds of thousands of files, and changing the owner of every one
+    # took longer than the 120 s health check. The app writes as `uid` itself, so walk the
+    # tree only when the runtime directory or something directly in it (the database, the
+    # lake) has another owner. The directory is handed over last: a walk that was cut short
+    # starts again. After restoring files deeper down as root, set
+    # AWESOME_API_FIX_OWNERSHIP=1 once.
+    top = [runtime, *runtime.iterdir()]
+    if not fix_ownership and all(owned_by(path, uid, gid) for path in top):
         return
     for directory, directories, filenames in os.walk(runtime, followlinks=False):
         for name in [*directories, *filenames]:
