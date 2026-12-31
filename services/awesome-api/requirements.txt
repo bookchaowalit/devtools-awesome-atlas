@@ -19,7 +19,7 @@ idna==3.20
     # via anyio
 opentelemetry-api==1.45.2
     # via fastapi
-pyarrow==23.0.1
+pyarrow==26.0.1
     # via awesome-atlas-api
 pydantic==2.14.1
     # via fastapi
