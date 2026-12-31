@@ -18,31 +18,33 @@ concurrency:
 
 jobs:
   awesome-web:
-    uses: bookchaowalit/platform-ci-workflows/.github/workflows/ci-node.yml@87dc5e1c7e0416886a6371d5a101bb2ccba38edd # v1.1.1
+    uses: bookchaowalit/platform-ci-workflows/.github/workflows/ci-node.yml@5a8b543d5ea8ae6285fcaba8f557b1532003154a # v1.9.1
     with:
       working-directory: apps/awesome-web
       node-version: "22"
+      max-skipped: "0"
       build-command: npm run build
 
   awesome-api:
-    uses: bookchaowalit/platform-ci-workflows/.github/workflows/ci-python.yml@87dc5e1c7e0416886a6371d5a101bb2ccba38edd # v1.1.1
+    uses: bookchaowalit/platform-ci-workflows/.github/workflows/ci-python.yml@5a8b543d5ea8ae6285fcaba8f557b1532003154a # v1.9.1
     with:
       working-directory: services/awesome-api
       python-version: "3.12" # matches the python:3.12-slim runtime image
       # Installs from uv.lock (uv sync --frozen --all-extras); mypy runs from [tool.mypy].
       # Ratchet: measured 91.20% on 2026-10-22 (ADR-0004: threshold = measured, rounded down).
       coverage-threshold: "91"
+      max-skipped: "0"
       # requirements.txt (Docker image) must match uv.lock, then pytest under coverage.
       test-command: |
         uv export --frozen --no-dev --no-emit-project --no-hashes --no-header | diff - <(tail -n +4 requirements.txt)
         python -m pytest -q --cov --cov-report=
 
   security:
-    uses: bookchaowalit/platform-ci-workflows/.github/workflows/security.yml@493a7f5c322219e61245cf17f1fa34de2c35a22b # v1.6.6
+    uses: bookchaowalit/platform-ci-workflows/.github/workflows/security.yml@5a8b543d5ea8ae6285fcaba8f557b1532003154a # v1.9.1
 
   # ADR-0007 design floor (12 rules, 5 widths) on the Vite preview of the public web app.
   design-floor:
-    uses: bookchaowalit/platform-ci-workflows/.github/workflows/design-floor.yml@3c5e72882cb0f65269df2903d38c891004f2cdd9 # v1.6.11
+    uses: bookchaowalit/platform-ci-workflows/.github/workflows/design-floor.yml@5a8b543d5ea8ae6285fcaba8f557b1532003154a # v1.9.1
     with:
       working-directory: apps/awesome-web
       build-command: npm run build
